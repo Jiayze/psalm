@@ -139,11 +139,43 @@ final class TypeVariableTracker
     private function record(string $name, TemplateBound $bound, bool $is_lower): void
     {
         if ($is_lower) {
+            $bounds = $this->bounds[$name];
+            $constraint = $bounds->upper_bounds[0] ?? null;
+            if ($constraint !== null
+                && $constraint->from_declared_constraint
+                && $bound->recorded_order > $constraint->recorded_order
+                && ($bound->from_argument_value || $bound->property_value_id !== null)
+                && $bound->pos !== null
+                && !$bound->from_invariant_argument_mirror
+                && !$constraint->type->isVanillaMixed()
+                && !self::hasTypeVariable($constraint)
+            ) {
+                $comparison_result = new TypeComparisonResult();
+                if (!UnionTypeComparator::isContainedBy(
+                    $this->codebase,
+                    $bound->type,
+                    $constraint->type,
+                    false,
+                    false,
+                    $comparison_result,
+                ) && $comparison_result->type_coerced_from_mixed) {
+                    // Reject the value before reads can resolve it through the lower bounds.
+                    self::reportViolatedUpperBound(
+                        $bound,
+                        $constraint,
+                        $comparison_result,
+                        $bound->pos,
+                        $bound->suppressed_issues,
+                    );
+                    return;
+                }
+            }
+
             $has_type_variable = self::hasTypeVariable($bound);
-            $this->bounds[$name]->addLowerBound($bound);
+            $bounds->addLowerBound($bound);
 
             if ($has_type_variable) {
-                foreach ($this->bounds[$name]->upper_bounds as $upper_bound) {
+                foreach ($bounds->upper_bounds as $upper_bound) {
                     if (!self::hasTypeVariable($upper_bound)) {
                         $this->addBoundsBetween($name, $bound, $upper_bound);
                     }
@@ -218,6 +250,10 @@ final class TypeVariableTracker
             foreach ($recorded_bounds as [$name, $bound]) {
                 $bound->recordAt($lower_bound->pos, $lower_bound->suppressed_issues, $lower_bound->recorded_order);
 
+                if ($is_lower) {
+                    $bound->from_argument_value = $lower_bound->from_argument_value;
+                    $bound->property_value_id = $lower_bound->property_value_id;
+                }
                 $nested_bounds[] = [$name, $is_lower, $bound];
             }
         }
@@ -297,7 +333,10 @@ final class TypeVariableTracker
 
             $bounds = $this->bounds[$name];
 
-            [$lower_to, $upper_to] = $to[$name] ?? [count($bounds->lower_bounds), count($bounds->upper_bounds)];
+            [$lower_to, $upper_to] = $to[$name] ?? [
+                count($bounds->lower_bounds),
+                count($bounds->upper_bounds),
+            ];
 
             array_splice($bounds->lower_bounds, $lower_from, $lower_to - $lower_from);
             array_splice($bounds->upper_bounds, $upper_from, $upper_to - $upper_from);
@@ -614,12 +653,14 @@ final class TypeVariableTracker
             // property or return position gets the same Mixed*TypeCoercion the
             // eager template model reported for `Box<mixed>` in that position
             // (a return position, as before, tolerates a template resolved
-            // through its `as mixed` constraint); any other bound inferred
+            // through its `as mixed` constraint). A later value is also checked against
+            // its declared constraint; any other bound inferred
             // through mixed gets the same loose gate Psalm applies when binding
             // templates from mixed arguments
             if (!$upper_bound->from_argument_requirement
                 && $upper_bound->property_requirement_id === null
                 && (!$upper_bound->from_return_requirement || $comparison_result->type_coerced_from_as_mixed)
+                && !($upper_bound->from_declared_constraint && $lower_bound_is_later)
             ) {
                 return false;
             }

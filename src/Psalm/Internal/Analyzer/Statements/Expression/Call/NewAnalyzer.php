@@ -1137,7 +1137,9 @@ final class NewAnalyzer extends CallAnalyzer
             $lower_bounds[] = $lower_bound;
         }
 
-        $upper_bounds = [new TemplateBound($constraint, 0, null, null, $new_location)];
+        $constraint_bound = new TemplateBound($constraint, 0, null, null, $new_location);
+        $constraint_bound->from_declared_constraint = true;
+        $upper_bounds = [$constraint_bound];
 
         // `Holder<T>` built from a `Sink<int>` (`@param Sink<T>`) may only ever take ints
         if ($arg_upper_bound !== null) {
@@ -2987,9 +2989,15 @@ final class NewAnalyzer extends CallAnalyzer
             );
         }
 
-        $type_variable_bounds->upper_bounds = [
-            new TemplateBound($constraint, 0, null, null, new CodeLocation($statements_analyzer, $stmt)),
-        ];
+        $constraint_bound = new TemplateBound(
+            $constraint,
+            0,
+            null,
+            null,
+            new CodeLocation($statements_analyzer, $stmt),
+        );
+        $constraint_bound->from_declared_constraint = true;
+        $type_variable_bounds->upper_bounds = [$constraint_bound];
 
         return $type_variable;
     }

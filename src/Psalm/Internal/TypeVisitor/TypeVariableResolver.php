@@ -8,6 +8,7 @@ use Override;
 use Psalm\Codebase;
 use Psalm\Internal\Type\IntMask;
 use Psalm\Internal\Type\TypeCombiner;
+use Psalm\Type;
 use Psalm\Type\Atomic;
 use Psalm\Type\Atomic\TArray;
 use Psalm\Type\Atomic\TKeyedArray;
@@ -58,6 +59,7 @@ final class TypeVariableResolver extends MutableTypeVisitor
      *      elements a callback receives) must count every value that flowed in
      * @param ?bool $from_call resolve only the variables of the results of calls, or with false only the others
      * @param bool $only_in_arrays resolve what arrays hold, leaving what objects hold live
+     * @param bool $declared_constraints_only resolve declarations without considering inferred lower bounds
      * @psalm-mutation-free
      */
     public function __construct(
@@ -67,6 +69,7 @@ final class TypeVariableResolver extends MutableTypeVisitor
         private readonly bool $construction_site_only = true,
         private readonly ?bool $from_call = null,
         private readonly bool $only_in_arrays = false,
+        private readonly bool $declared_constraints_only = false,
     ) {
     }
 
@@ -162,6 +165,7 @@ final class TypeVariableResolver extends MutableTypeVisitor
      * @param bool $construction_site_only resolve through the construction-site bounds only
      * @param array<string, true> $unrolling the variables being unrolled further up the stack
      * @param ?bool $from_call resolve only the variables of the results of calls, or with false only the others
+     * @param bool $declared_constraints_only use only declared constraints
      * @return non-empty-list<Atomic>|null
      * @psalm-external-mutation-free
      */
@@ -173,6 +177,7 @@ final class TypeVariableResolver extends MutableTypeVisitor
         bool $construction_site_only,
         array $unrolling = [],
         ?bool $from_call = null,
+        bool $declared_constraints_only = false,
     ): ?array {
         $resolved_types = [];
         $changed = false;
@@ -183,7 +188,9 @@ final class TypeVariableResolver extends MutableTypeVisitor
                 || ($from_call !== null && $from_call !== ($atomic_type->bounds->from_call ?? false))
                 || ($only_never_bound && !$atomic_type->isNeverBound())
                 || ($keep_never_bound && $atomic_type->isNeverBound())
-                || ($resolved = $atomic_type->getResolvedType($codebase, $construction_site_only)) === null
+                || ($resolved = $declared_constraints_only
+                    ? self::getDeclaredConstraint($atomic_type)
+                    : $atomic_type->getResolvedType($codebase, $construction_site_only)) === null
             ) {
                 $resolved_types[] = $atomic_type;
                 continue;
@@ -202,6 +209,7 @@ final class TypeVariableResolver extends MutableTypeVisitor
                 $construction_site_only,
                 $nested_unrolling,
                 $from_call,
+                $declared_constraints_only,
             ) ?? array_values($resolved->getAtomicTypes());
 
             foreach ($resolved_atomics as $resolved_atomic) {
@@ -214,6 +222,15 @@ final class TypeVariableResolver extends MutableTypeVisitor
         }
 
         return $resolved_types;
+    }
+
+    private static function getDeclaredConstraint(TTypeVariable $variable): Union
+    {
+        $constraint = $variable->bounds?->upper_bounds[0] ?? null;
+
+        return $constraint !== null && $constraint->from_declared_constraint
+            ? $constraint->type
+            : Type::getMixed();
     }
 
     /**
@@ -305,6 +322,7 @@ final class TypeVariableResolver extends MutableTypeVisitor
                     $this->construction_site_only,
                     $this->unrolling,
                     $this->from_call,
+                    $this->declared_constraints_only,
                 )
                 : null;
 

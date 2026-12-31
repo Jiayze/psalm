@@ -13,6 +13,7 @@ use Psalm\Internal\Type\TemplateBound;
 use Psalm\Internal\Type\TemplateKeyOrValueOf;
 use Psalm\Internal\Type\TypeCombiner;
 use Psalm\Internal\Type\TypeExpander;
+use Psalm\Internal\TypeVisitor\TypeVariableResolver;
 use Psalm\Storage\Assertion\Falsy;
 use Psalm\Storage\FunctionLikeParameter;
 use Psalm\Type;
@@ -559,16 +560,31 @@ final class UnionTypeComparator
 
                 // A type variable in container position is constrained from
                 // below by an input part no concrete container part accepted:
-                // record `name >: part` and treat it as a match. Where several
-                // variables could take the part, only one needs to, and with
-                // nothing to tell them apart the first is constrained.
+                // record `name >: part` and treat it as a match. Prefer a variable
+                // whose declared constraint accepts the part, or the first
+                // variable if none does so reconciliation can report the violation.
                 //
                 // The input part is never the variable itself (that case is
                 // handled above), so the bound cannot refer back to it.
                 if ($union_comparison_result) {
+                    $part_type = new Union([$input_type_part]);
+                    $variable = $type_variable_container_parts[0];
+                    if (count($type_variable_container_parts) > 1) {
+                        foreach ($type_variable_container_parts as $candidate) {
+                            $constraint = $candidate->bounds?->upper_bounds[0] ?? null;
+                            if ($constraint === null
+                                || !$constraint->from_declared_constraint
+                                || self::isContainedByDeclaredConstraint($codebase, $part_type, $constraint->type)
+                            ) {
+                                $variable = $candidate;
+                                break;
+                            }
+                        }
+                    }
+
                     $union_comparison_result->type_variable_lower_bounds[] = [
-                        $type_variable_container_parts[0]->name,
-                        new TemplateBound(new Union([$input_type_part])),
+                        $variable->name,
+                        new TemplateBound($part_type),
                     ];
                 }
 
@@ -795,6 +811,21 @@ final class UnionTypeComparator
         return $container_fixed_param_count <= $input_all_param_count
             && $container_required_param_count <= $input_all_param_count
             && $input_required_param_count <= $container_required_param_count;
+    }
+
+    /**
+     * A nested variable is constrained by its declaration, not by values already given to it.
+     * Resolving those declarations keeps a dependent constraint from accepting a value only
+     * because the comparator can record another lower bound.
+     */
+    private static function isContainedByDeclaredConstraint(
+        Codebase $codebase,
+        Union $part,
+        Union $constraint,
+    ): bool {
+        (new TypeVariableResolver($codebase, declared_constraints_only: true))->traverse($constraint);
+
+        return self::isContainedBy($codebase, $part, $constraint);
     }
 
     /**
